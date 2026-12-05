@@ -73,7 +73,7 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         sharePanel.addView(text("CREATE & SHARE A MESSAGE", 12f, 0xFF1684D8.toInt(), true))
         titleInput = EditText(this).apply {
             hint = "Message title"
-            singleLine = true
+            setSingleLine(true)
             setText(sharePrefs.getString("title", "Hello from NFC"))
         }
         sharePanel.addView(titleInput, params(8))
@@ -86,7 +86,7 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         sharePanel.addView(messageInput, params(8))
         urlInput = EditText(this).apply {
             hint = "Optional website URL"
-            singleLine = true
+            setSingleLine(true)
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
             setText(sharePrefs.getString("url", ""))
         }

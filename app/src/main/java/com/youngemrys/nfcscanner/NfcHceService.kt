@@ -10,11 +10,11 @@ class NfcHceService : HostApduService() {
             0xF0.toByte(), 0x12, 0x34, 0x56, 0x78, 0x90.toByte(), 0x01
         )
         private val SW_OK = byteArrayOf(0x90.toByte(), 0x00)
-        private val SW_NOT_FOUND = byteArrayOf(0x6A, 0x82)
-        private val SW_CONDITIONS_NOT_SATISFIED = byteArrayOf(0x69, 0x85)
-        private val SW_INS_NOT_SUPPORTED = byteArrayOf(0x6D, 0x00)
-        private val SW_WRONG_LENGTH = byteArrayOf(0x67, 0x00)
-        private val SW_END_OF_FILE = byteArrayOf(0x62, 0x82)
+        private val SW_NOT_FOUND = byteArrayOf(0x6A.toByte(), 0x82.toByte())
+        private val SW_CONDITIONS_NOT_SATISFIED = byteArrayOf(0x69.toByte(), 0x85.toByte())
+        private val SW_INS_NOT_SUPPORTED = byteArrayOf(0x6D.toByte(), 0x00.toByte())
+        private val SW_WRONG_LENGTH = byteArrayOf(0x67.toByte(), 0x00.toByte())
+        private val SW_END_OF_FILE = byteArrayOf(0x62.toByte(), 0x82.toByte())
     }
 
     private var selected = false
