@@ -54,6 +54,8 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
     private lateinit var contactFields: LinearLayout
     private lateinit var shareButton: Button
     private lateinit var qrButton: Button
+    private lateinit var writeTagButton: Button
+    @Volatile private var writingTag = false
     private lateinit var settingsButton: Button
     private val prefs by lazy { getSharedPreferences("scan_history", Context.MODE_PRIVATE) }
     private val sharePrefs by lazy { getSharedPreferences("hce_share", Context.MODE_PRIVATE) }
@@ -149,6 +151,12 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         sharePanel.addView(shareButton, params(12))
         qrButton = Button(this).apply { text = "SHOW SHARE QR CODE"; isEnabled = false; setOnClickListener { showShareQr() } }
         sharePanel.addView(qrButton, params(6))
+        writeTagButton = Button(this).apply {
+            text = "WRITE TO PHYSICAL NFC TAG"
+            setOnClickListener { toggleTagWriting() }
+        }
+        sharePanel.addView(writeTagButton, params(6))
+        sharePanel.addView(text("Write standard NDEF information to a compatible writable NFC tag. The receiving phone does not need NFC Scanner. Writing requires a physical NFC tag; phone-to-phone HCE is separate.", 12f, 0xFF64748B.toInt()), params(6))
         sharePanel.addView(text("For direct NFC transfer, both phones need NFC Scanner. For phones without the app, use the QR code. iPhone camera can scan website QR codes; contact-card QR handling depends on the camera/contact app.", 12f, 0xFF64748B.toInt()), params(8))
         page.addView(sharePanel, params(18))
 
@@ -194,7 +202,7 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         val nfc = adapter ?: return
         try {
             nfc.disableReaderMode(this)
-            if (!sharing && nfc.isEnabled) {
+            if ((!sharing || writingTag) && nfc.isEnabled) {
                 val flags = NfcAdapter.FLAG_READER_NFC_A or
                     NfcAdapter.FLAG_READER_NFC_B or
                     NfcAdapter.FLAG_READER_NFC_F or
@@ -212,12 +220,89 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
             adapter == null -> "NFC hardware not found"
             adapter?.isEnabled == false -> "NFC is turned off"
             sharing -> "SHARING ACTIVE — touch another phone"
+            writingTag -> "TAG WRITING READY — touch a writable NFC tag"
             else -> "READY — scan an NFC tag, card or compatible device"
         }
         settingsButton.isEnabled = adapter != null
     }
 
+    private fun toggleTagWriting() {
+        if (adapter == null || adapter?.isEnabled != true) {
+            Toast.makeText(this, "Turn on NFC first.", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (writingTag) {
+            writingTag = false
+            writeTagButton.text = "WRITE TO PHYSICAL NFC TAG"
+            refreshStatus()
+            updateReaderMode()
+            Toast.makeText(this, "Tag writing cancelled.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (sharing) {
+            sharing = false
+            sharePrefs.edit().putBoolean("active", false).apply()
+            updateShareButton()
+        }
+        val message = buildShareNdefMessage() ?: return
+        sharePrefs.edit().putString("tag_write_ndef", Base64.encodeToString(message.toByteArray(), Base64.NO_WRAP)).apply()
+        writingTag = true
+        writeTagButton.text = "CANCEL TAG WRITING"
+        refreshStatus()
+        updateReaderMode()
+        Toast.makeText(this, "Ready. Hold the back of this phone against a writable NFC tag.", Toast.LENGTH_LONG).show()
+    }
+
+    private fun buildShareNdefMessage(): NdefMessage? {
+        val type = shareType.selectedItemPosition
+        val title = titleInput.text.toString().trim()
+        val message = messageInput.text.toString().trim()
+        val url = urlInput.text.toString().trim()
+        val name = nameInput.text.toString().trim()
+        val phone = phoneInput.text.toString().trim()
+        val email = emailInput.text.toString().trim()
+        val org = organizationInput.text.toString().trim()
+        val records = when (type) {
+            1 -> {
+                if (name.isBlank() || (phone.isBlank() && email.isBlank())) {
+                    Toast.makeText(this, "Enter a name and at least a phone number or email.", Toast.LENGTH_LONG).show(); return null
+                }
+                val vcard = buildString {
+                    append("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:").append(vcardEscape(name)).append("\r\n")
+                    if (phone.isNotBlank()) append("TEL;TYPE=CELL:").append(vcardEscape(phone)).append("\r\n")
+                    if (email.isNotBlank()) append("EMAIL:").append(vcardEscape(email)).append("\r\n")
+                    if (org.isNotBlank()) append("ORG:").append(vcardEscape(org)).append("\r\n")
+                    append("END:VCARD\r\n")
+                }
+                listOf(NdefRecord.createMime("text/vcard", vcard.toByteArray(Charsets.UTF_8)))
+            }
+            2 -> {
+                if (!(url.startsWith("https://", true) || url.startsWith("http://", true))) {
+                    Toast.makeText(this, "Enter a valid http:// or https:// website URL.", Toast.LENGTH_LONG).show(); return null
+                }
+                listOf(NdefRecord.createUri(url))
+            }
+            else -> {
+                if (message.isBlank() && url.isBlank()) {
+                    Toast.makeText(this, "Enter a message or website URL first.", Toast.LENGTH_LONG).show(); return null
+                }
+                val textContent = buildString { if (title.isNotBlank()) append(title).append("\n\n"); append(message) }.trim()
+                mutableListOf<NdefRecord>().apply {
+                    if (textContent.isNotBlank()) add(NdefRecord.createTextRecord("en", textContent))
+                    if (url.startsWith("https://", true) || url.startsWith("http://", true)) add(NdefRecord.createUri(url))
+                }
+            }
+        }
+        return try { NdefMessage(records.toTypedArray()) } catch (e: Exception) {
+            Toast.makeText(this, "Could not prepare NDEF data: ${e.message}", Toast.LENGTH_LONG).show(); null
+        }
+    }
+
     private fun toggleSharing() {
+        if (writingTag) {
+            Toast.makeText(this, "Cancel tag writing before activating phone sharing.", Toast.LENGTH_SHORT).show()
+            return
+        }
         if (adapter == null) {
             Toast.makeText(this, "This phone does not have NFC hardware.", Toast.LENGTH_LONG).show()
             return
@@ -349,6 +434,10 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
     }
 
     override fun onTagDiscovered(tag: Tag) {
+        if (writingTag) {
+            writeNdefToTag(tag)
+            return
+        }
         val peerResult = tryReadPeer(tag)
         if (peerResult != null) {
             showScan(peerResult)
@@ -368,6 +457,51 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
             append("Some vehicle key cards use NFC-A and/or ISO-DEP smart-card communication. These technology names alone cannot identify a car key or establish vehicle compatibility. Secure credentials are protected and are not extracted by this reader.")
         }
         showScan(report)
+    }
+
+    private fun writeNdefToTag(tag: Tag) {
+        val encoded = sharePrefs.getString("tag_write_ndef", null)
+        if (encoded.isNullOrBlank()) {
+            runOnUiThread { Toast.makeText(this, "No NDEF content prepared. Cancel and try again.", Toast.LENGTH_LONG).show() }
+            return
+        }
+        val message = try { NdefMessage(Base64.decode(encoded, Base64.DEFAULT)) } catch (_: Exception) { null }
+        if (message == null) {
+            runOnUiThread { Toast.makeText(this, "Prepared NFC data is invalid.", Toast.LENGTH_LONG).show() }
+            return
+        }
+        var result = ""
+        try {
+            val ndef = Ndef.get(tag)
+            if (ndef != null) {
+                ndef.connect()
+                try {
+                    if (!ndef.isWritable) throw IllegalStateException("This NFC tag is read-only.")
+                    val size = message.toByteArray().size
+                    if (size > ndef.maxSize) throw IllegalStateException("Not enough space. Need $size bytes; tag has ${ndef.maxSize} bytes.")
+                    ndef.writeNdefMessage(message)
+                    result = "SUCCESS — NDEF data written. ${size} bytes used."
+                } finally { try { if (ndef.isConnected) ndef.close() } catch (_: Exception) {} }
+            } else {
+                val formatable = NdefFormatable.get(tag) ?: throw IllegalStateException("This tag is not NDEF-writable or formatable.")
+                formatable.connect()
+                try {
+                    formatable.format(message)
+                    result = "SUCCESS — tag formatted and NDEF data written."
+                } finally { try { if (formatable.isConnected) formatable.close() } catch (_: Exception) {} }
+            }
+        } catch (e: Exception) {
+            result = "WRITE FAILED — ${e.message ?: e.javaClass.simpleName}"
+        }
+        val finalResult = result
+        runOnUiThread {
+            details.text = "NFC TAG WRITE\n${timestamp()}\nTag ID: ${tag.id.toHex()}\n$finalResult"
+            writingTag = false
+            writeTagButton.text = "WRITE TO PHYSICAL NFC TAG"
+            refreshStatus()
+            updateReaderMode()
+            Toast.makeText(this, finalResult, Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun tryReadPeer(tag: Tag): String? {

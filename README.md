@@ -1,15 +1,30 @@
-# NFC Scanner 1.3 — compatibility update
+# NFC Scanner 1.4 — Physical NDEF Tag Writing
 
-## What changed
-- Removed the NFC Forum standard NDEF AID (`D2760000850101`) from the phone HCE service. This AID is shared by other applications and was causing service-selection conflicts on the tested Samsung device.
-- Kept the private NFC Scanner HCE AID (`F0123456789001`) for NFC Scanner-to-NFC Scanner transfers. Both phones must have the app installed and sharing/reader mode active.
-- Added QR sharing for messages, contact cards (vCard text), and website URLs. The receiver uses the phone camera or a QR reader; no NFC Scanner installation is required.
-- Incremented version to 1.3.
+## New feature
+- Adds **WRITE TO PHYSICAL NFC TAG** using Android Reader Mode and the Android `Ndef` / `NdefFormatable` APIs.
+- Uses the currently selected share type and its entered content: plain text (with optional URL record), vCard contact, or website URI.
+- Writes to existing writable NDEF tags after checking read-only status and available capacity.
+- Attempts to format tags that expose `NdefFormatable` but do not yet contain an NDEF format.
+- Shows a clear success/failure result and returns to normal read mode after one write attempt.
+- Cancels active HCE sharing before entering tag-writing mode, preventing reader/emulation mode overlap.
 
-## Compatibility notes
-Android HCE emulates a contactless card, not a physical NFC tag. iPhone background NFC reading is not expected to discover this HCE service. QR is the cross-platform fallback. Contact QR parsing depends on the receiving camera/contacts application; if it does not recognize the vCard QR automatically, use a QR scanner that supports vCard or share the contact as text.
+## Preserved features
+- General NFC-A/B/F/V and ISO-DEP reader.
+- Existing private NFC Scanner HCE AID and phone-to-phone APDU protocol.
+- Message/contact/website HCE sharing and QR sharing.
+- Existing scan history, vehicle-card technology diagnostics and launcher icon.
+- No change to the HCE AID or APDU protocol.
 
-This build does not emulate a physical NFC Forum Type 4 tag and does not transfer photos or arbitrary files. For reliable tap-to-share to arbitrary phones, a physical writable NFC tag containing a standard NDEF record is the most interoperable NFC option.
+## Hardware and compatibility
+- Requires a physical writable NFC tag supported by Android's NDEF stack. NTAG213/215/216 are suitable common test tags.
+- A tag must have enough capacity for the selected NDEF message. Contact cards take more space than short URLs.
+- Some tags are locked, proprietary, password-protected or unsupported; the app reports a write failure rather than bypassing protection.
+- A phone emulating HCE is not a physical writable tag. This feature writes to physical tags only.
+- iPhone and Android phones can generally read standard NDEF URI tags; contact MIME handling varies by operating system and app. Website URI tags are the best first interoperability test.
+
+## Version
+- versionCode: 5
+- versionName: 1.4
 
 ## Build
-GitHub Actions builds the Android APK. Stable in-place updates require the same application ID and permanent signing key for every release.
+GitHub Actions builds the APK. Stable in-place updates require the same application ID (`com.youngemrys.nfcscanner`) and the same permanent signing key used for the installed app.
