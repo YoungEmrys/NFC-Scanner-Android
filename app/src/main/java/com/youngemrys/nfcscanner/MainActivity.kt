@@ -1,6 +1,7 @@
 package com.youngemrys.nfcscanner
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.nfc.NdefMessage
 import android.nfc.NdefRecord
 import android.nfc.NfcAdapter
@@ -27,6 +28,11 @@ import android.graphics.Typeface
 import android.view.Gravity
 import android.view.View
 import android.widget.*
+import android.graphics.Bitmap
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
+import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -47,6 +53,7 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
     private lateinit var messageFields: LinearLayout
     private lateinit var contactFields: LinearLayout
     private lateinit var shareButton: Button
+    private lateinit var qrButton: Button
     private lateinit var settingsButton: Button
     private val prefs by lazy { getSharedPreferences("scan_history", Context.MODE_PRIVATE) }
     private val sharePrefs by lazy { getSharedPreferences("hce_share", Context.MODE_PRIVATE) }
@@ -59,7 +66,6 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
             0xF0.toByte(), 0x12, 0x34, 0x56, 0x78, 0x90.toByte(), 0x01, 0x00
         )
         private const val CHUNK_SIZE = 200
-        private const val NDEF_AID_HEX = "D2760000850101"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -141,7 +147,9 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
             setOnClickListener { toggleSharing() }
         }
         sharePanel.addView(shareButton, params(12))
-        sharePanel.addView(text("Keep this screen open and the phone unlocked while sharing. The other phone does not need this app when its system supports NFC Forum Type 4 NDEF reading; behavior varies by phone and contact-card MIME support.", 12f, 0xFF64748B.toInt()), params(8))
+        qrButton = Button(this).apply { text = "SHOW SHARE QR CODE"; isEnabled = false; setOnClickListener { showShareQr() } }
+        sharePanel.addView(qrButton, params(6))
+        sharePanel.addView(text("For direct NFC transfer, both phones need NFC Scanner. For phones without the app, use the QR code. iPhone camera can scan website QR codes; contact-card QR handling depends on the camera/contact app.", 12f, 0xFF64748B.toInt()), params(8))
         page.addView(sharePanel, params(18))
 
         settingsButton = Button(this).apply {
@@ -165,7 +173,7 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         history.setBackgroundColor(-1)
         page.addView(history, params(8))
 
-        page.addView(text("Universal sharing exposes a standard NFC Forum Type 4 NDEF message (text, website or vCard contact). The custom in-app HCE reader remains available for compatible NFC Scanner installations. This does not transfer arbitrary files or photos.", 12f, 0xFF64748B.toInt()), params(18))
+        page.addView(text("Compatibility note: Android phone-to-phone HCE is a private NFC Scanner protocol. It is not a physical NDEF tag and is not universally readable by iPhones. QR is the cross-platform fallback. Photos and arbitrary files are not transferred.", 12f, 0xFF64748B.toInt()), params(18))
         setContentView(scroll)
         updateShareButton()
         refreshStatus()
@@ -243,6 +251,7 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
                     }
                     sharePrefs.edit().putString("contact_name", name).putString("contact_phone", phone)
                         .putString("contact_email", email).putString("contact_org", org).apply()
+                    sharePrefs.edit().putString("qr_payload", vcard).apply()
                     listOf(NdefRecord.createMime("text/vcard", vcard.toByteArray(Charsets.UTF_8)))
                 }
                 2 -> {
@@ -250,6 +259,7 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
                         Toast.makeText(this, "Enter a valid http:// or https:// website URL.", Toast.LENGTH_LONG).show()
                         return
                     }
+                    sharePrefs.edit().putString("qr_payload", url).apply()
                     listOf(NdefRecord.createUri(url))
                 }
                 else -> {
@@ -264,6 +274,7 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
                     val records = mutableListOf<NdefRecord>()
                     if (textContent.isNotBlank()) records.add(NdefRecord.createTextRecord("en", textContent))
                     if (url.isNotBlank() && (url.startsWith("https://", true) || url.startsWith("http://", true))) records.add(NdefRecord.createUri(url))
+                    sharePrefs.edit().putString("qr_payload", if (url.startsWith("https://", true) || url.startsWith("http://", true)) url else textContent).apply()
                     records
                 }
             }
@@ -294,12 +305,47 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         Toast.makeText(this, if (sharing) "NFC sharing is active. Touch the phones together." else "NFC sharing stopped.", Toast.LENGTH_LONG).show()
     }
 
+    private fun showShareQr() {
+        val content = sharePrefs.getString("qr_payload", null)?.trim().orEmpty()
+        if (content.isBlank()) {
+            Toast.makeText(this, "Activate sharing first.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            val hints = mapOf(EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M, EncodeHintType.MARGIN to 2)
+            val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, 900, 900, hints)
+            val bitmap = Bitmap.createBitmap(matrix.width, matrix.height, Bitmap.Config.ARGB_8888)
+            for (y in 0 until matrix.height) for (x in 0 until matrix.width) {
+                bitmap.setPixel(x, y, if (matrix[x, y]) 0xFF10243A.toInt() else 0xFFFFFFFF.toInt())
+            }
+            val image = ImageView(this).apply {
+                setImageBitmap(bitmap)
+                adjustViewBounds = true
+                setPadding(dp(12), dp(12), dp(12), dp(12))
+            }
+            val wrapper = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                addView(image, LinearLayout.LayoutParams(-1, -2))
+                addView(text("Scan this code with the other phone's camera. Keep this screen open.", 14f, 0xFF334155.toInt()), params(8))
+            }
+            AlertDialog.Builder(this)
+                .setTitle("NFC Scanner · Share QR")
+                .setView(wrapper)
+                .setPositiveButton("Done", null)
+                .show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Could not create QR code: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun vcardEscape(value: String): String = value.replace("\\", "\\\\")
         .replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
 
     private fun updateShareButton() {
         if (!::shareButton.isInitialized) return
         shareButton.text = if (sharing) "STOP NFC SHARING" else "ACTIVATE NFC SHARING"
+        if (::qrButton.isInitialized) qrButton.isEnabled = sharing && !sharePrefs.getString("qr_payload", "").isNullOrBlank()
     }
 
     override fun onTagDiscovered(tag: Tag) {
