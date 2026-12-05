@@ -318,8 +318,8 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         }
         NfcV.get(tag)?.let { tech ->
             appendLine("NFC-V:")
-            appendLine("  DSF ID: ${tech.dsfId.toHex()}")
-            appendLine("  Response flags: ${tech.responseFlags.toHex()}")
+            appendLine("  DSF ID: %02X".format(tech.dsfId.toInt() and 0xFF))
+            appendLine("  Response flags: %02X".format(tech.responseFlags.toInt() and 0xFF))
             appendLine("  Max transceive: ${tech.maxTransceiveLength} bytes")
         }
         IsoDep.get(tag)?.let { tech ->
