@@ -4,6 +4,7 @@ import android.app.Activity
 import android.nfc.NdefMessage
 import android.nfc.NdefRecord
 import android.nfc.NfcAdapter
+import android.util.Base64
 import android.nfc.Tag
 import android.nfc.tech.IsoDep
 import android.nfc.tech.Ndef
@@ -38,6 +39,13 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
     private lateinit var titleInput: EditText
     private lateinit var messageInput: EditText
     private lateinit var urlInput: EditText
+    private lateinit var nameInput: EditText
+    private lateinit var phoneInput: EditText
+    private lateinit var emailInput: EditText
+    private lateinit var organizationInput: EditText
+    private lateinit var shareType: Spinner
+    private lateinit var messageFields: LinearLayout
+    private lateinit var contactFields: LinearLayout
     private lateinit var shareButton: Button
     private lateinit var settingsButton: Button
     private val prefs by lazy { getSharedPreferences("scan_history", Context.MODE_PRIVATE) }
@@ -51,6 +59,7 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
             0xF0.toByte(), 0x12, 0x34, 0x56, 0x78, 0x90.toByte(), 0x01, 0x00
         )
         private const val CHUNK_SIZE = 200
+        private const val NDEF_AID_HEX = "D2760000850101"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -77,32 +86,62 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         page.addView(readPanel, params(18))
 
         val sharePanel = card()
-        sharePanel.addView(text("CREATE & SHARE A MESSAGE", 12f, 0xFF1684D8.toInt(), true))
+        sharePanel.addView(text("UNIVERSAL NFC SHARING", 12f, 0xFF1684D8.toInt(), true))
+        sharePanel.addView(text("Choose what to share. Compatible phones can read standard NDEF data without installing this app.", 13f, 0xFF64748B.toInt()), params(6))
+        shareType = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
+                listOf("Message", "Contact card", "Website"))
+            setSelection(sharePrefs.getInt("share_type", 0).coerceIn(0, 2))
+        }
+        sharePanel.addView(shareType, params(8))
+        messageFields = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         titleInput = EditText(this).apply {
-            hint = "Message title"
-            setSingleLine(true)
+            hint = "Message title"; setSingleLine(true)
             setText(sharePrefs.getString("title", "Hello from NFC"))
         }
-        sharePanel.addView(titleInput, params(8))
+        messageFields.addView(titleInput, params(4))
         messageInput = EditText(this).apply {
-            hint = "Write your message"
-            minLines = 3
-            gravity = Gravity.TOP
+            hint = "Write your message"; minLines = 3; gravity = Gravity.TOP
             setText(sharePrefs.getString("message", "This message was transferred using NFC."))
         }
-        sharePanel.addView(messageInput, params(8))
+        messageFields.addView(messageInput, params(4))
+        messageFields.addView(text("Optional website URL", 12f, 0xFF64748B.toInt()), params(4))
         urlInput = EditText(this).apply {
-            hint = "Optional website URL"
-            setSingleLine(true)
+            hint = "https://example.com"; setSingleLine(true)
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
             setText(sharePrefs.getString("url", ""))
         }
-        sharePanel.addView(urlInput, params(8))
+        messageFields.addView(urlInput, params(4))
+        sharePanel.addView(messageFields, params(4))
+
+        contactFields = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        nameInput = EditText(this).apply { hint = "Full name"; setSingleLine(true); setText(sharePrefs.getString("contact_name", "")) }
+        phoneInput = EditText(this).apply { hint = "Phone number"; setSingleLine(true); inputType = android.text.InputType.TYPE_CLASS_PHONE; setText(sharePrefs.getString("contact_phone", "")) }
+        emailInput = EditText(this).apply { hint = "Email address"; setSingleLine(true); inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS; setText(sharePrefs.getString("contact_email", "")) }
+        organizationInput = EditText(this).apply { hint = "Organization (optional)"; setSingleLine(true); setText(sharePrefs.getString("contact_org", "")) }
+        contactFields.addView(nameInput, params(4)); contactFields.addView(phoneInput, params(4))
+        contactFields.addView(emailInput, params(4)); contactFields.addView(organizationInput, params(4))
+        sharePanel.addView(contactFields, params(4))
+        contactFields.visibility = if (shareType.selectedItemPosition == 1) View.VISIBLE else View.GONE
+        messageFields.visibility = if (shareType.selectedItemPosition == 1) View.GONE else View.VISIBLE
+        titleInput.visibility = if (shareType.selectedItemPosition == 2) View.GONE else View.VISIBLE
+        messageInput.visibility = if (shareType.selectedItemPosition == 2) View.GONE else View.VISIBLE
+        urlInput.visibility = if (shareType.selectedItemPosition == 1) View.GONE else View.VISIBLE
+        shareType.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                contactFields.visibility = if (position == 1) View.VISIBLE else View.GONE
+                messageFields.visibility = if (position == 1) View.GONE else View.VISIBLE
+                titleInput.visibility = if (position == 2) View.GONE else View.VISIBLE
+                messageInput.visibility = if (position == 2) View.GONE else View.VISIBLE
+                urlInput.visibility = if (position == 1) View.GONE else View.VISIBLE
+            }
+        }
         shareButton = Button(this).apply {
             setOnClickListener { toggleSharing() }
         }
         sharePanel.addView(shareButton, params(12))
-        sharePanel.addView(text("Keep this screen open and the phone unlocked while sharing. The receiving phone must have NFC enabled and this app open in Read Mode.", 12f, 0xFF64748B.toInt()), params(8))
+        sharePanel.addView(text("Keep this screen open and the phone unlocked while sharing. The other phone does not need this app when its system supports NFC Forum Type 4 NDEF reading; behavior varies by phone and contact-card MIME support.", 12f, 0xFF64748B.toInt()), params(8))
         page.addView(sharePanel, params(18))
 
         settingsButton = Button(this).apply {
@@ -126,7 +165,7 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         history.setBackgroundColor(-1)
         page.addView(history, params(8))
 
-        page.addView(text("Phone-to-phone sharing uses Android Host Card Emulation (HCE). It transfers the text and optional URL entered above; it does not transfer arbitrary files or photos.", 12f, 0xFF64748B.toInt()), params(18))
+        page.addView(text("Universal sharing exposes a standard NFC Forum Type 4 NDEF message (text, website or vCard contact). The custom in-app HCE reader remains available for compatible NFC Scanner installations. This does not transfer arbitrary files or photos.", 12f, 0xFF64748B.toInt()), params(18))
         setContentView(scroll)
         updateShareButton()
         refreshStatus()
@@ -180,25 +219,70 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
             return
         }
         if (!sharing) {
+            val type = shareType.selectedItemPosition
             val title = titleInput.text.toString().trim()
             val message = messageInput.text.toString().trim()
             val url = urlInput.text.toString().trim()
-            if (message.isBlank() && url.isBlank()) {
-                Toast.makeText(this, "Enter a message or URL first.", Toast.LENGTH_SHORT).show()
-                return
+            val name = nameInput.text.toString().trim()
+            val phone = phoneInput.text.toString().trim()
+            val email = emailInput.text.toString().trim()
+            val org = organizationInput.text.toString().trim()
+            val ndefRecords = when (type) {
+                1 -> {
+                    if (name.isBlank() || (phone.isBlank() && email.isBlank())) {
+                        Toast.makeText(this, "Enter a name and at least a phone number or email.", Toast.LENGTH_LONG).show()
+                        return
+                    }
+                    val vcard = buildString {
+                        append("BEGIN:VCARD\r\nVERSION:3.0\r\n")
+                        append("FN:").append(vcardEscape(name)).append("\r\n")
+                        if (phone.isNotBlank()) append("TEL;TYPE=CELL:").append(vcardEscape(phone)).append("\r\n")
+                        if (email.isNotBlank()) append("EMAIL:").append(vcardEscape(email)).append("\r\n")
+                        if (org.isNotBlank()) append("ORG:").append(vcardEscape(org)).append("\r\n")
+                        append("END:VCARD\r\n")
+                    }
+                    sharePrefs.edit().putString("contact_name", name).putString("contact_phone", phone)
+                        .putString("contact_email", email).putString("contact_org", org).apply()
+                    listOf(NdefRecord.createMime("text/vcard", vcard.toByteArray(Charsets.UTF_8)))
+                }
+                2 -> {
+                    if (url.isBlank() || !(url.startsWith("https://", true) || url.startsWith("http://", true))) {
+                        Toast.makeText(this, "Enter a valid http:// or https:// website URL.", Toast.LENGTH_LONG).show()
+                        return
+                    }
+                    listOf(NdefRecord.createUri(url))
+                }
+                else -> {
+                    if (message.isBlank() && url.isBlank()) {
+                        Toast.makeText(this, "Enter a message or website URL first.", Toast.LENGTH_SHORT).show()
+                        return
+                    }
+                    val textContent = buildString {
+                        if (title.isNotBlank()) append(title).append("\n\n")
+                        append(message)
+                    }.trim()
+                    val records = mutableListOf<NdefRecord>()
+                    if (textContent.isNotBlank()) records.add(NdefRecord.createTextRecord("en", textContent))
+                    if (url.isNotBlank() && (url.startsWith("https://", true) || url.startsWith("http://", true))) records.add(NdefRecord.createUri(url))
+                    records
+                }
             }
-            val payload = buildString {
-                append("Title: ").append(title.ifBlank { "NFC Message" })
-                if (message.isNotBlank()) append("\n\n").append(message)
-                if (url.isNotBlank()) append("\n\nWebsite: ").append(url)
+            val ndefBytes = NdefMessage(ndefRecords.toTypedArray()).toByteArray()
+            val payload = when (type) {
+                1 -> String(ndefRecords[0].payload, Charsets.UTF_8)
+                2 -> url
+                else -> buildString {
+                    if (title.isNotBlank()) append("Title: ").append(title).append("\n\n")
+                    append(message)
+                    if (url.isNotBlank()) append("\n\nWebsite: ").append(url)
+                }
             }
             sharePrefs.edit()
-                .putString("title", title)
-                .putString("message", message)
-                .putString("url", url)
+                .putInt("share_type", type)
+                .putString("title", title).putString("message", message).putString("url", url)
                 .putString("payload", payload)
-                .putBoolean("active", true)
-                .apply()
+                .putString("ndef_message", Base64.encodeToString(ndefBytes, Base64.NO_WRAP))
+                .putBoolean("active", true).apply()
             sharing = true
         } else {
             sharing = false
@@ -209,6 +293,9 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         updateReaderMode()
         Toast.makeText(this, if (sharing) "NFC sharing is active. Touch the phones together." else "NFC sharing stopped.", Toast.LENGTH_LONG).show()
     }
+
+    private fun vcardEscape(value: String): String = value.replace("\\", "\\\\")
+        .replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
 
     private fun updateShareButton() {
         if (!::shareButton.isInitialized) return
@@ -391,7 +478,8 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
                     NdefMessage(payload).records.joinToString("\n") { decodeRecord(it) }
                 record.tnf == NdefRecord.TNF_MIME_MEDIA -> {
                     val mime = record.type.toString(Charsets.UTF_8)
-                    if (mime.startsWith("text/") || mime.contains("vcard") || mime.contains("json"))
+                    if (mime.contains("vcard")) "CONTACT CARD (vCard)\n${formatVCard(String(payload, Charsets.UTF_8))}"
+                    else if (mime.startsWith("text/") || mime.contains("json"))
                         "MIME: $mime\n${String(payload, Charsets.UTF_8)}"
                     else "MIME: $mime\nBinary (${payload.size} bytes)\n${payload.toHexPreview()}"
                 }
@@ -400,6 +488,27 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
                 else -> "Binary payload (${payload.size} bytes)\n${payload.toHexPreview()}"
             }
         } catch (_: Exception) { "Could not decode record. Raw: ${payload.toHexPreview()}" }
+    }
+
+    private fun formatVCard(raw: String): String {
+        val fields = raw.replace("\r", "").lines().filter { it.isNotBlank() && !it.startsWith(" ") && !it.startsWith("\t") }
+        val output = mutableListOf<String>()
+        fields.forEach { line ->
+            val split = line.indexOf(':')
+            if (split <= 0) return@forEach
+            val key = line.substring(0, split).substringBefore(';').uppercase(Locale.ROOT)
+            val value = line.substring(split + 1).replace("\\n", "\n").replace("\\,", ",").replace("\\;", ";")
+            when (key) {
+                "FN", "N" -> output.add("Name: $value")
+                "TEL" -> output.add("Phone: $value")
+                "EMAIL" -> output.add("Email: $value")
+                "ORG" -> output.add("Organization: $value")
+                "TITLE" -> output.add("Title: $value")
+                "ADR" -> output.add("Address: $value")
+                "URL" -> output.add("Website: $value")
+            }
+        }
+        return if (output.isEmpty()) raw else output.distinct().joinToString("\n")
     }
 
     private fun decodeText(p: ByteArray): String {

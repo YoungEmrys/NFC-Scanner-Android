@@ -4,5 +4,6 @@
     android:requireDeviceUnlock="true">
     <aid-group android:category="other" android:description="@string/hce_aid_description">
         <aid-filter android:name="F0123456789001" />
+        <aid-filter android:name="D2760000850101" />
     </aid-group>
 </host-apdu-service>

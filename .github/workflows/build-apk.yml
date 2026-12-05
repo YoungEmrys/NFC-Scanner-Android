@@ -11,12 +11,32 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '17' }
+        with:
+          distribution: temurin
+          java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-        with: { gradle-version: '8.9' }
-      - name: Build debug APK
-        run: gradle assembleDebug
+        with:
+          gradle-version: '8.9'
+      - name: Build APK (stable release signature when configured)
+        env:
+          NFC_KEYSTORE_BASE64: ${{ secrets.NFC_KEYSTORE_BASE64 }}
+          NFC_KEYSTORE_PASSWORD: ${{ secrets.NFC_KEYSTORE_PASSWORD }}
+          NFC_KEY_ALIAS: ${{ secrets.NFC_KEY_ALIAS }}
+          NFC_KEY_PASSWORD: ${{ secrets.NFC_KEY_PASSWORD }}
+        run: |
+          mkdir -p artifacts
+          if [ -n "$NFC_KEYSTORE_BASE64" ]; then
+            echo "$NFC_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/nfcscanner-release.jks"
+            export NFC_KEYSTORE_PATH="$RUNNER_TEMP/nfcscanner-release.jks"
+            gradle assembleRelease
+            cp app/build/outputs/apk/release/app-release.apk artifacts/NFC-Scanner.apk
+            echo "Build type: stable-signed release"
+          else
+            gradle assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk artifacts/NFC-Scanner-debug.apk
+            echo "Build type: temporary debug signature; configure the NFC signing secrets before using in-place app updates"
+          fi
       - uses: actions/upload-artifact@v4
         with:
-          name: NFC-Scanner-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: NFC-Scanner-APK
+          path: artifacts/*.apk
