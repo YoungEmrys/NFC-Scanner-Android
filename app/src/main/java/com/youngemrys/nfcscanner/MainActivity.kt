@@ -7,6 +7,13 @@ import android.nfc.NfcAdapter
 import android.nfc.Tag
 import android.nfc.tech.IsoDep
 import android.nfc.tech.Ndef
+import android.nfc.tech.NfcA
+import android.nfc.tech.NfcB
+import android.nfc.tech.NfcF
+import android.nfc.tech.NfcV
+import android.nfc.tech.MifareClassic
+import android.nfc.tech.MifareUltralight
+import android.nfc.tech.NdefFormatable
 import android.os.Bundle
 import android.os.Build
 import android.os.VibrationEffect
@@ -60,13 +67,13 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         scroll.addView(page)
 
         page.addView(text("NFC Scanner", 28f, 0xFF10243A.toInt(), true))
-        page.addView(text("Read NFC tags and exchange messages between Android phones.", 14f, 0xFF64748B.toInt()), params(4))
+        page.addView(text("Read compatible NFC tags, cards, access credentials and exchange messages between Android phones.", 14f, 0xFF64748B.toInt()), params(4))
 
         val readPanel = card()
         readPanel.addView(text("READ MODE", 12f, 0xFF1684D8.toInt(), true))
         status = text("Checking NFC…", 19f, 0xFF10243A.toInt(), true)
         readPanel.addView(status, params(8))
-        readPanel.addView(text("To receive a message, leave sharing turned off on this phone. Then touch its NFC area to the other phone while that phone has sharing turned on.", 14f, 0xFF64748B.toInt()), params(8))
+        readPanel.addView(text("General reader: scan compatible NFC tags, cards, access tokens and phones. Keep sharing turned off to scan. Vehicle key cards may be detected, but protected car-key credentials cannot normally be read.", 14f, 0xFF64748B.toInt()), params(8))
         page.addView(readPanel, params(18))
 
         val sharePanel = card()
@@ -158,7 +165,7 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
             adapter == null -> "NFC hardware not found"
             adapter?.isEnabled == false -> "NFC is turned off"
             sharing -> "SHARING ACTIVE — touch another phone"
-            else -> "READY — touch an NFC tag or sharing phone"
+            else -> "READY — scan an NFC tag, card or compatible device"
         }
         settingsButton.isEnabled = adapter != null
     }
@@ -214,11 +221,19 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
             showScan(peerResult)
             return
         }
-        val uid = tag.id.joinToString("") { "%02X".format(it) }
-        val techs = tag.techList.map { it.substringAfterLast('.') }.distinct()
-        val ndef = readNdef(tag)
-        val stamp = timestamp()
-        val report = "Scanned: $stamp\nTag UID: ${uid.ifBlank { "Unavailable" }}\nTechnologies: ${techs.joinToString(", ")}\n\n$ndef"
+        val report = buildString {
+            appendLine("GENERAL NFC SCAN")
+            appendLine("Scanned: ${timestamp()}")
+            appendLine("Tag / card ID: ${tag.id.toHex().ifBlank { "Not exposed by this device" }}")
+            appendLine("\nDETECTED TECHNOLOGIES")
+            tag.techList.map { it.substringAfterLast('.') }.distinct().forEach { appendLine("• $it") }
+            appendLine("\nTECHNOLOGY DETAILS")
+            append(readTechnologyDetails(tag))
+            appendLine("\nNDEF DATA")
+            append(readNdef(tag))
+            appendLine("\nVEHICLE ACCESS NOTE")
+            append("Some vehicle key cards use NFC-A and/or ISO-DEP smart-card communication. These technology names alone cannot identify a car key or establish vehicle compatibility. Secure credentials are protected and are not extracted by this reader.")
+        }
         showScan(report)
     }
 
@@ -269,7 +284,7 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
     private fun showScan(report: String) {
         runOnUiThread {
             details.text = report
-            status.text = if (sharing) "SHARING ACTIVE — touch another phone" else "MESSAGE READ — ready for next scan"
+            status.text = if (sharing) "SHARING ACTIVE — touch another phone" else "SCAN COMPLETE — ready for next NFC scan"
             vibrate()
             Toast.makeText(this, "NFC data received", Toast.LENGTH_SHORT).show()
             val old = prefs.getString("items", "") ?: ""
@@ -277,6 +292,66 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
             prefs.edit().putString("items", updated).apply()
             history.text = updated
         }
+    }
+
+
+    /** Reports standard Android-exposed technology metadata without attempting
+     * authentication, protected memory reads, key extraction or arbitrary APDUs.
+     */
+    private fun readTechnologyDetails(tag: Tag): String = buildString {
+        NfcA.get(tag)?.let { tech ->
+            appendLine("NFC-A:")
+            appendLine("  ATQA: ${tech.atqa.toHex()}")
+            appendLine("  SAK: %02X".format(tech.sak.toInt() and 0xFF))
+            appendLine("  Max transceive: ${tech.maxTransceiveLength} bytes")
+        }
+        NfcB.get(tag)?.let { tech ->
+            appendLine("NFC-B:")
+            appendLine("  Application data: ${tech.applicationData.toHex()}")
+            appendLine("  Protocol info: ${tech.protocolInfo.toHex()}")
+        }
+        NfcF.get(tag)?.let { tech ->
+            appendLine("NFC-F:")
+            appendLine("  System code: ${tech.systemCode.toHex()}")
+            appendLine("  Manufacturer: ${tech.manufacturer.toHexPreview()}")
+            appendLine("  Max transceive: ${tech.maxTransceiveLength} bytes")
+        }
+        NfcV.get(tag)?.let { tech ->
+            appendLine("NFC-V:")
+            appendLine("  DSF ID: ${tech.dsfId.toHex()}")
+            appendLine("  Response flags: ${tech.responseFlags.toHex()}")
+            appendLine("  Max transceive: ${tech.maxTransceiveLength} bytes")
+        }
+        IsoDep.get(tag)?.let { tech ->
+            appendLine("ISO-DEP (ISO/IEC 14443-4 smart-card protocol):")
+            appendLine("  Extended APDU: ${if (tech.isExtendedLengthApduSupported) "Supported" else "Not reported"}")
+            appendLine("  Max transceive: ${tech.maxTransceiveLength} bytes")
+            appendLine("  Timeout: ${tech.timeout} ms")
+            try {
+                tech.connect()
+                val historical = tech.historicalBytes
+                val hiLayer = tech.hiLayerResponse
+                if (historical != null) appendLine("  Historical bytes: ${historical.toHexPreview()}")
+                if (hiLayer != null) appendLine("  Higher-layer response: ${hiLayer.toHexPreview()}")
+            } catch (e: Exception) {
+                appendLine("  Optional protocol metadata unavailable: ${e.message ?: e.javaClass.simpleName}")
+            } finally {
+                try { if (tech.isConnected) tech.close() } catch (_: Exception) {}
+            }
+        }
+        MifareClassic.get(tag)?.let { tech ->
+            appendLine("MIFARE Classic:")
+            appendLine("  Variant: ${when (tech.type) { MifareClassic.TYPE_CLASSIC -> "Classic"; MifareClassic.TYPE_PLUS -> "Plus"; MifareClassic.TYPE_PRO -> "Pro"; else -> "Unknown" }}")
+            appendLine("  Memory size: ${tech.size} bytes; sectors: ${tech.sectorCount}; blocks: ${tech.blockCount}")
+            appendLine("  Protected sectors are not authenticated or read.")
+        }
+        MifareUltralight.get(tag)?.let { tech ->
+            appendLine("MIFARE Ultralight:")
+            appendLine("  Variant: ${when (tech.type) { MifareUltralight.TYPE_ULTRALIGHT -> "Ultralight"; MifareUltralight.TYPE_ULTRALIGHT_C -> "Ultralight C"; else -> "Unknown" }}")
+            appendLine("  Max transceive: ${tech.maxTransceiveLength} bytes")
+        }
+        if (NdefFormatable.get(tag) != null) appendLine("NDEF formatable: Yes (not formatted or modified)")
+        if (isEmpty()) append("Android did not expose additional protocol metadata for this tag.")
     }
 
     private fun readNdef(tag: Tag): String {
