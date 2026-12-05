@@ -24,6 +24,8 @@ import android.os.VibratorManager
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
+import android.provider.ContactsContract
+import android.net.Uri
 import android.graphics.Typeface
 import android.view.Gravity
 import android.view.View
@@ -41,6 +43,7 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
     private var adapter: NfcAdapter? = null
     private lateinit var status: TextView
     private lateinit var details: TextView
+    private lateinit var receivedActions: LinearLayout
     private lateinit var history: TextView
     private lateinit var titleInput: EditText
     private lateinit var messageInput: EditText
@@ -174,6 +177,11 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         details.setPadding(dp(15), dp(15), dp(15), dp(15))
         details.setBackgroundColor(-1)
         page.addView(details, params(8))
+        receivedActions = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        page.addView(receivedActions, params(8))
 
         page.addView(text("RECENT SCANS", 12f, 0xFF64748B.toInt(), true), params(22))
         history = text(prefs.getString("items", "No scan history yet.") ?: "No scan history yet.", 14f, 0xFF334155.toInt())
@@ -440,7 +448,7 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         }
         val peerResult = tryReadPeer(tag)
         if (peerResult != null) {
-            showScan(peerResult)
+            showReceivedContent(peerResult)
             return
         }
         val report = buildString {
@@ -540,7 +548,7 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
             }
             val received = output.toByteArray()
             if (received.isEmpty()) null
-            else "PHONE-TO-PHONE NFC MESSAGE\nReceived: ${timestamp()}\n\n${String(received, Charsets.UTF_8)}"
+            else String(received, Charsets.UTF_8)
         } catch (_: Exception) {
             null
         } finally {
@@ -548,8 +556,108 @@ class MainActivity : Activity(), NfcAdapter.ReaderCallback {
         }
     }
 
+    private fun showReceivedContent(raw: String) {
+        runOnUiThread {
+            val normalized = raw.trim()
+            receivedActions.removeAllViews()
+            receivedActions.visibility = View.GONE
+            when {
+                normalized.startsWith("BEGIN:VCARD", ignoreCase = true) -> {
+                    val fields = parseVcard(normalized)
+                    val display = buildString {
+                        appendLine("CONTACT RECEIVED")
+                        appendLine("Received: ${timestamp()}")
+                        appendLine()
+                        appendLine("Name: ${fields["name"].orEmpty().ifBlank { "Not provided" }}")
+                        fields["phone"]?.takeIf { it.isNotBlank() }?.let { appendLine("Phone: $it") }
+                        fields["email"]?.takeIf { it.isNotBlank() }?.let { appendLine("Email: $it") }
+                        fields["org"]?.takeIf { it.isNotBlank() }?.let { appendLine("Organization: $it") }
+                    }
+                    details.text = display
+                    addReceivedAction("CREATE CONTACT", 0xFF1684D8.toInt()) {
+                        val intent = Intent(Intent.ACTION_INSERT, ContactsContract.Contacts.CONTENT_URI).apply {
+                            putExtra(ContactsContract.Intents.Insert.NAME, fields["name"].orEmpty())
+                            fields["phone"]?.takeIf { it.isNotBlank() }?.let { putExtra(ContactsContract.Intents.Insert.PHONE, it) }
+                            fields["email"]?.takeIf { it.isNotBlank() }?.let { putExtra(ContactsContract.Intents.Insert.EMAIL, it) }
+                            fields["org"]?.takeIf { it.isNotBlank() }?.let { putExtra(ContactsContract.Intents.Insert.COMPANY, it) }
+                        }
+                        launchSafely(intent, "No contacts app is available to create a contact.")
+                    }
+                    receivedActions.visibility = View.VISIBLE
+                }
+                normalized.startsWith("http://", true) || normalized.startsWith("https://", true) -> {
+                    details.text = "WEBSITE RECEIVED\nReceived: ${timestamp()}\n\n$normalized"
+                    addReceivedAction("OPEN IN BROWSER", 0xFF1684D8.toInt()) {
+                        launchSafely(Intent(Intent.ACTION_VIEW, Uri.parse(normalized)), "No browser is available to open this link.")
+                    }
+                    receivedActions.visibility = View.VISIBLE
+                }
+                else -> {
+                    details.text = "MESSAGE RECEIVED\nReceived: ${timestamp()}\n\n$normalized"
+                    addReceivedAction("OPEN IN NOTES / SHARE", 0xFF1684D8.toInt()) {
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "Message received with NFC")
+                            putExtra(Intent.EXTRA_TEXT, normalized)
+                        }
+                        launchSafely(Intent.createChooser(send, "Save or share this message"), "No compatible notes or sharing app is available.")
+                    }
+                    val embeddedUrl = Regex("https?://[^\\s]+", RegexOption.IGNORE_CASE).find(normalized)?.value?.trimEnd('.', ',', ')', ']')
+                    if (!embeddedUrl.isNullOrBlank()) {
+                        addReceivedAction("OPEN MESSAGE LINK IN BROWSER", 0xFF1684D8.toInt()) {
+                            launchSafely(Intent(Intent.ACTION_VIEW, Uri.parse(embeddedUrl)), "No browser is available to open this link.")
+                        }
+                    }
+                    receivedActions.visibility = View.VISIBLE
+                }
+            }
+            status.text = if (sharing) "SHARING ACTIVE — touch another phone" else "RECEIVED — choose an action below"
+            vibrate()
+            Toast.makeText(this, "NFC information received", Toast.LENGTH_SHORT).show()
+            val old = prefs.getString("items", "") ?: ""
+            val updated = (details.text.toString() + "\n\n────────────────────\n\n" + old).take(12000)
+            prefs.edit().putString("items", updated).apply()
+            history.text = updated
+        }
+    }
+
+    private fun parseVcard(vcard: String): Map<String, String> {
+        val result = mutableMapOf<String, String>()
+        vcard.replace("\r", "").lines().forEach { line ->
+            val separator = line.indexOf(':')
+            if (separator <= 0) return@forEach
+            val key = line.substring(0, separator).substringBefore(';').uppercase(Locale.ROOT)
+            val value = line.substring(separator + 1).replace("\\n", "\n", true)
+                .replace("\\,", ",").replace("\\;", ";").replace("\\\\", "\\")
+            when (key) {
+                "FN", "N" -> if (result["name"].isNullOrBlank()) result["name"] = value
+                "TEL" -> if (result["phone"].isNullOrBlank()) result["phone"] = value
+                "EMAIL" -> if (result["email"].isNullOrBlank()) result["email"] = value
+                "ORG" -> result["org"] = value
+            }
+        }
+        return result
+    }
+
+    private fun addReceivedAction(label: String, color: Int, action: () -> Unit) {
+        val button = Button(this).apply {
+            text = label
+            setTextColor(-1)
+            setBackgroundColor(color)
+            setOnClickListener { action() }
+        }
+        receivedActions.addView(button, params(6))
+    }
+
+    private fun launchSafely(intent: Intent, error: String) {
+        try { startActivity(intent) }
+        catch (_: Exception) { Toast.makeText(this, error, Toast.LENGTH_LONG).show() }
+    }
+
     private fun showScan(report: String) {
         runOnUiThread {
+            receivedActions.visibility = View.GONE
+            receivedActions.removeAllViews()
             details.text = report
             status.text = if (sharing) "SHARING ACTIVE — touch another phone" else "SCAN COMPLETE — ready for next NFC scan"
             vibrate()
